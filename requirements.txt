@@ -1,0 +1,7 @@
+pocketoptionapi-async
+pandas
+pandas-ta
+requests
+mplfinance
+matplotlib
+six
