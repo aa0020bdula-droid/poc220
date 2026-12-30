@@ -7,34 +7,34 @@ from email.message import EmailMessage
 from pocketoptionapi_async import AsyncPocketOptionClient
 
 # ==========================================
-# 1. إعداداتك الخاصة
+# 1. إعداداتك الخاصة (تُقرأ بأمان من GitHub Secrets)
 # ==========================================
-SESSION = '42["auth",{"session":"53dab5dcf84255bd06c425f7a38ecbc0","isDemo":0,"uid":124468137,"platform":2}]'
-TELEGRAM_TOKEN = "9035337665:AAHujVBp2amENZ48Rmk0uTEoGu_wd3fM9zQ"
-CHAT_ID = "620712460"
+SESSION = os.environ["SESSION"]
+TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
+CHAT_ID = os.environ["CHAT_ID"]
 
 EMAIL_SENDER = "aa0032bdula@gmail.com"
-EMAIL_PASSWORD = "Gtkp xwbk ptsy rwqg"
+EMAIL_PASSWORD = os.environ["EMAIL_PASSWORD"]
 EMAIL_RECEIVER = "aa0032bdula@gmail.com"
 
 TG_BASE = "https://" + "api." + "telegram.org" + "/bot" + TELEGRAM_TOKEN
 SMTP_HOST = "smtp." + "gmail.com"
 
 # ==========================================
-# 2. قائمة أبرز أزواج العملات والشركات OTC
+# 2. إعدادات الفريمات السريعة (30 ثانية و 1 دقيقة)
 # ==========================================
+TIMEFRAMES = {
+    "نصف دقيقة (S30)": 30,
+    "دقيقة واحدة (M1)": 60
+}
+
 OTC_ASSETS = [
-    "EURUSD_otc", "GBPUSD_otc", "USDJPY_otc", "USDCHF_otc", "USDCAD_otc",
-    "AUDUSD_otc", "NZDUSD_otc", "EURGBP_otc", "EURJPY_otc", "EURAUD_otc",
-    "EURCAD_otc", "GBPJPY_otc", "GBPAUD_otc", "GBPCAD_otc", "AUDJPY_otc",
-    "AUDCAD_otc", "CADJPY_otc", "CHFJPY_otc", "NZDJPY_otc", "USDBDT_otc",
-    "USDDZD_otc", "USDMYR_otc", "USDPHP_otc", "USDINR_otc", "USDIDR_otc",
-    "USDPKR_otc", "USDBRL_otc", "USDMXN_otc", "USDTRY_otc", "USDZAR_otc",
-    "AAPL_otc", "TSLA_otc", "NVDA_otc", "AMZN_otc", "META_otc", "MSFT_otc",
-    "GOOGL_otc", "NFLX_otc", "AMD_otc", "BABA_otc"
+    "EURUSD_otc", "GBPUSD_otc", "USDJPY_otc", "USDCAD_otc", "AUDUSD_otc",
+    "EURJPY_otc", "EURAUD_otc", "GBPJPY_otc", "AUDCAD_otc", "CADJPY_otc",
+    "CHFJPY_otc", "USDBDT_otc", "USDDZD_otc", "USDMYR_otc", "USDINR_otc",
+    "AAPL_otc", "TSLA_otc", "NVDA_otc", "AMZN_otc", "META_otc"
 ]
 
-TIMEFRAMES = {"3 دقائق (M3)": 180, "5 دقائق (M5)": 300, "10 دقائق (M10)": 600}
 ALLOWED_PAYOUTS = {91, 92}
 ADX_LENGTH = 7
 ADX_LEVEL = 40
@@ -135,8 +135,8 @@ async def run():
 
     start_time = datetime.now(SAUDI_TZ).strftime("%I:%M %p")
     notify(
-        "🟢 بدأت المراقبة الآن - Pocket Option",
-        f"🟢 بدأت المراقبة الآن!\nالوقت: {start_time} (توقيت السعودية)\nجاري فحص السوق..."
+        "🟢 بدأت المراقبة (30ث و 1د) - Pocket Option",
+        f"🟢 بدأت المراقبة السريعة الآن!\nالفريمات: نصف دقيقة (S30) ودقيقة (M1)\nالوقت: {start_time} (توقيت السعودية)"
     )
 
     end_time = time.time() + (55 * 60)
@@ -161,7 +161,7 @@ async def run():
                     try:
                         df = await asyncio.wait_for(
                             bot.get_candles_dataframe(asset=symbol, timeframe=tf_sec),
-                            timeout=6
+                            timeout=5
                         )
                         if df is None or len(df) < 20:
                             continue
@@ -183,11 +183,11 @@ async def run():
                             is_buy = plus_di > minus_di
                             side_ar = "صعود قوي (BUY) 🟢" if is_buy else "هبوط قوي (SELL) 🔴"
                             side_en = "STRONG BUY" if is_buy else "STRONG SELL"
-                            saudi_time = datetime.now(SAUDI_TZ).strftime("%I:%M %p")
+                            saudi_time = datetime.now(SAUDI_TZ).strftime("%I:%M:%S %p")
 
                             img_file = generate_chart_image(df, adx, symbol, payout_str, tf_name, side_en)
                             msg_text = (
-                                f"🚨 انطلاقة ADX فوق {ADX_LEVEL}!\n"
+                                f"🚨 انطلاقة سريعة ADX فوق {ADX_LEVEL}!\n"
                                 f"الأصل: {symbol} {payout_str}\n"
                                 f"الفريم: {tf_name}\n"
                                 f"الاتجاه: {side_ar}\n"
@@ -196,28 +196,26 @@ async def run():
                                 f"الوقت: {saudi_time} (توقيت السعودية)"
                             )
                             print(f"🚨 تم إرسال تنبيه: {symbol} - {tf_name} - ADX={val:.2f}")
-                            notify(f"🚨 إشارة {symbol} {payout_str} - {tf_name}", msg_text, img_file)
+                            notify(f"🚨 إشارة سريعة {symbol} {payout_str} - {tf_name}", msg_text, img_file)
                     except Exception as e:
                         last_error = str(e)
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(0.05)
 
             if not first_scan_done:
                 first_scan_done = True
                 diag_msg = (
-                    f"📊 تقرير الفحص الأول:\n"
-                    f"عدد الشارتات المقروءة بنجاح: {success_count}\n"
-                    f"أعلى قيمة ADX حالياً: {highest_adx[0]:.2f} على {highest_adx[1]} ({highest_adx[2]})\n"
+                    f"📊 تقرير الفحص الأول (30ث و 1د):\n"
+                    f"عدد الشارتات المقروءة: {success_count}\n"
+                    f"أعلى ADX حالياً: {highest_adx[0]:.2f} على {highest_adx[1]} ({highest_adx[2]})\n"
                 )
                 if success_count == 0:
-                    diag_msg += f"⚠️ لم يتم جلب أي شموع! السبب: {last_error}"
-                print(diag_msg)
+                    diag_msg += f"⚠️ السبب: {last_error}"
                 requests.post(TG_BASE + "/sendMessage", data={"chat_id": CHAT_ID, "text": diag_msg}, timeout=10)
 
-            print(f"⏱️ جولة مكتملة | شارتات مقروءة: {success_count} | أعلى ADX: {highest_adx[0]:.2f} ({highest_adx[1]})")
-            await asyncio.sleep(2)
+            await asyncio.sleep(0.5)
         except Exception as e:
             print("Reconnecting:", e)
-            await asyncio.sleep(5)
+            await asyncio.sleep(3)
             await bot.connect()
 
 if __name__ == "__main__":
