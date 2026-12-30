@@ -7,14 +7,14 @@ from email.message import EmailMessage
 from pocketoptionapi_async import AsyncPocketOptionClient
 
 # ==========================================
-# 1. إعداداتك الخاصة (تُقرأ بأمان من GitHub Secrets)
+# 1. إعداداتك الخاصة
 # ==========================================
-SESSION = os.environ["SESSION"]
-TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
-CHAT_ID = os.environ["CHAT_ID"]
+SESSION = '42["auth",{"session":"53dab5dcf84255bd06c425f7a38ecbc0","isDemo":0,"uid":124468137,"platform":2}]'
+TELEGRAM_TOKEN = "9035337665:AAHujVBp2amENZ48Rmk0uTEoGu_wd3fM9zQ"
+CHAT_ID = "620712460"
 
 EMAIL_SENDER = "aa0032bdula@gmail.com"
-EMAIL_PASSWORD = os.environ["EMAIL_PASSWORD"]
+EMAIL_PASSWORD = "Gtkp xwbk ptsy rwqg"
 EMAIL_RECEIVER = "aa0032bdula@gmail.com"
 
 TG_BASE = "https://" + "api." + "telegram.org" + "/bot" + TELEGRAM_TOKEN
@@ -210,6 +210,7 @@ async def run():
                 )
                 if success_count == 0:
                     diag_msg += f"⚠️ السبب: {last_error}"
+                print(diag_msg)
                 requests.post(TG_BASE + "/sendMessage", data={"chat_id": CHAT_ID, "text": diag_msg}, timeout=10)
 
             await asyncio.sleep(0.5)
