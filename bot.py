@@ -6,7 +6,7 @@ from datetime import datetime, timezone, timedelta
 from email.message import EmailMessage
 from pocketoptionapi_async import AsyncPocketOptionClient
 
-SESSION = '42["auth",{"session":"53dab5dcf84255bd06c425f7a38ecbc0","isDemo":0,"uid":124468137,"platform":2}]'
+SESSION = '42["auth",{"session":"53dab5dcf84255bd06c425f7a38ecbc0","isDemo":1,"uid":124468137,"platform":2}]'
 TELEGRAM_TOKEN = "9260031526:AAEVuG8cM595Xcm56-nRP_5oi9ahddpMVts"
 CHAT_ID = "620712460"
 
@@ -42,29 +42,12 @@ OTC_ASSETS = [
 ADX_LENGTH = 7
 ADX_LEVEL = 40
 ALERTED = set()
-SUBSCRIBED = set()
 SAUDI_TZ = timezone(timedelta(hours=3))
 
-async def fetch_candles_df(bot, symbol, timeframe_sec):
-    # تفعيل الاشتراك بالشموع أولاً إذا كانت الدالة مدعومة في المكتبة
-    sub_key = (symbol, timeframe_sec)
-    if sub_key not in SUBSCRIBED:
-        for fn_name in ["subscribe_candles", "start_candles_stream"]:
-            fn = getattr(bot, fn_name, None)
-            if callable(fn):
-                try:
-                    res = fn(symbol, timeframe_sec)
-                    if asyncio.iscoroutine(res):
-                        await asyncio.wait_for(res, timeout=2)
-                    SUBSCRIBED.add(sub_key)
-                    await asyncio.sleep(0.3)
-                    break
-                except Exception:
-                    pass
-
+async def fetch_candles_df(bot, symbol, timeframe_sec, wait_sec=3.0):
     candles = await asyncio.wait_for(
         bot.get_candles(symbol, timeframe_sec),
-        timeout=2.5
+        timeout=wait_sec
     )
     if not candles or len(candles) < 20:
         return None
@@ -163,27 +146,36 @@ def notify(subject, text, image_path=None, send_email=True):
         os.remove(image_path)
 
 async def run():
-    print("🔄 جاري الاتصال بمنصة Pocket Option...")
-    bot = AsyncPocketOptionClient(SESSION, is_demo=False, enable_logging=False)
+    print("🔄 جاري الاتصال بالحساب التجريبي في Pocket Option...")
+    bot = AsyncPocketOptionClient(SESSION, is_demo=True, enable_logging=False)
     await asyncio.wait_for(bot.connect(), timeout=20)
-    await asyncio.sleep(2)
-    print("✅ تم الاتصال بالمنصة بنجاح!")
+    await asyncio.sleep(3)
 
-    # اختبار فوري على EURUSD_otc للتحقق من قراءة البيانات خلال 3 ثوانٍ
+    # إرسال رسالة المصادقة بصيغة sessionToken أيضاً لضمان قبول الخادم الحديث
+    try:
+        ws = getattr(bot, "websocket", None) or getattr(bot, "_websocket", None)
+        if ws and hasattr(ws, "send"):
+            res = ws.send('42["auth",{"sessionToken":"53dab5dcf84255bd06c425f7a38ecbc0","uid":124468137,"lang":"en","currentUrl":"cabinet","isChart":1}]')
+            if asyncio.iscoroutine(res):
+                await res
+            await asyncio.sleep(2)
+    except Exception:
+        pass
+
     test_err = "نجح السحب"
     test_count = 0
     try:
-        test_df = await fetch_candles_df(bot, "EURUSD_otc", 60)
+        test_df = await fetch_candles_df(bot, "EURUSD_otc", 60, wait_sec=8.0)
         if test_df is not None:
             test_count = len(test_df)
         else:
-            test_err = "الخادم أعاد قائمة شموع فارغة (تحقق من كود SESSION)"
+            test_err = "قائمة شموع فارغة"
     except Exception as e:
         test_err = f"{type(e).__name__}: {e}"
 
     start_time = datetime.now(SAUDI_TZ).strftime("%I:%M:%S %p")
     notify(
-        "🟢 بدأت المراقبة الشاملة - Pocket Option",
+        "🟢 بدأت المراقبة (تجريبي) - Pocket Option",
         f"🟢 بدأت المراقبة على {len(OTC_ASSETS)} أصل OTC (فريم S30 و M1)!\n"
         f"🔍 فحص الاتصال الفوري (EURUSD_otc): {test_count} شمعة ({test_err})\n"
         f"الوقت: {start_time} (توقيت السعودية)"
@@ -196,7 +188,7 @@ async def run():
             for symbol in OTC_ASSETS:
                 for tf_name, tf_sec in TIMEFRAMES.items():
                     try:
-                        df = await fetch_candles_df(bot, symbol, tf_sec)
+                        df = await fetch_candles_df(bot, symbol, tf_sec, wait_sec=3.0)
                         if df is None or len(df) < 20:
                             continue
 
