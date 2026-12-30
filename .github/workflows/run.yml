@@ -22,9 +22,4 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Start Bot
-        env:
-          SESSION: ${{ secrets.SESSION }}
-          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
-          CHAT_ID: ${{ secrets.CHAT_ID }}
-          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
         run: python -u bot.py
