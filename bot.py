@@ -10,15 +10,15 @@ from pocketoptionapi_async import AsyncPocketOptionClient
 # 1. إعداداتك الخاصة
 # ==========================================
 SESSION = '42["auth",{"session":"53dab5dcf84255bd06c425f7a38ecbc0","isDemo":0,"uid":124468137,"platform":2}]'
-TELEGRAM_TOKEN = "9035337665:AAHujVBp2amENZ48Rmk0uTEoGu_wd3fM9zQ"
+TELEGRAM_TOKEN = "9260031526:AAEVuG8cM595Xcm56-nRP_5oi9ahddpMVts"
 CHAT_ID = "620712460"
 
 EMAIL_SENDER = "aa0032bdula@gmail.com"
 EMAIL_PASSWORD = "Gtkp xwbk ptsy rwqg"
 EMAIL_RECEIVER = "aa0032bdula@gmail.com"
 
-TG_BASE = "https://" + "api." + "telegram.org" + "/bot" + TELEGRAM_TOKEN
-SMTP_HOST = "smtp." + "gmail.com"
+TG_BASE = "".join(["https://", "api.", "telegram.", "org/bot", TELEGRAM_TOKEN])
+SMTP_HOST = "".join(["smtp.", "gmail.", "com"])
 
 # ==========================================
 # 2. إعدادات الفريمات السريعة (30 ثانية و 1 دقيقة)
@@ -76,24 +76,27 @@ def generate_chart_image(df, adx_df, symbol, payout_str, tf_name, side_label):
     return img_path
 
 def notify(subject, text, image_path=None):
+    # 1. إرسال للتلقرام
     try:
         if image_path and os.path.exists(image_path):
             with open(image_path, "rb") as photo:
-                requests.post(
+                r = requests.post(
                     TG_BASE + "/sendPhoto",
                     data={"chat_id": CHAT_ID, "caption": text},
                     files={"photo": photo},
                     timeout=15
                 )
         else:
-            requests.post(
+            r = requests.post(
                 TG_BASE + "/sendMessage",
                 data={"chat_id": CHAT_ID, "text": text},
                 timeout=10
             )
+        print("Telegram response:", r.status_code, r.text)
     except Exception as e:
         print("Telegram error:", e)
 
+    # 2. إرسال للإيميل
     try:
         msg = EmailMessage()
         msg.set_content(text)
@@ -108,6 +111,7 @@ def notify(subject, text, image_path=None):
         with smtplib.SMTP_SSL(SMTP_HOST, 465, timeout=15) as s:
             s.login(EMAIL_SENDER, EMAIL_PASSWORD)
             s.send_message(msg)
+        print("Email sent!")
     except Exception as e:
         print("Email error:", e)
 
@@ -211,7 +215,7 @@ async def run():
                 if success_count == 0:
                     diag_msg += f"⚠️ السبب: {last_error}"
                 print(diag_msg)
-                requests.post(TG_BASE + "/sendMessage", data={"chat_id": CHAT_ID, "text": diag_msg}, timeout=10)
+                notify("📊 تقرير الفحص الأول - Pocket Option", diag_msg)
 
             await asyncio.sleep(0.5)
         except Exception as e:
