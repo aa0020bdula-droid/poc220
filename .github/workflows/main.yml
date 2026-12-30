@@ -19,7 +19,7 @@ jobs:
 
       - name: Install libraries
         run: |
-          pip install requests pandas numpy pocketoptionapi-async
+          pip install requests pandas numpy "websockets<14.0" pocketoptionapi-async
 
       - name: Start Bot
         env:
