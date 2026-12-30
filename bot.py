@@ -1,232 +1,180 @@
-import asyncio, os, time, smtplib, requests
+import os
+import json
+import time
+import asyncio
+import smtplib
+from email.mime.text import MIMEText
+import requests
 import pandas as pd
-import pandas_ta as ta
-import mplfinance as mpf
-from datetime import datetime, timezone, timedelta
-from email.message import EmailMessage
-from pocketoptionapi_async import AsyncPocketOptionClient
+import numpy as np
+import websockets
 
-SESSION = '42["auth",{"session":"53dab5dcf84255bd06c425f7a38ecbc0","isDemo":1,"uid":124468137,"platform":2}]'
-TELEGRAM_TOKEN = "9260031526:AAEVuG8cM595Xcm56-nRP_5oi9ahddpMVts"
-CHAT_ID = "620712460"
+# جلب الإعدادات من GitHub Secrets
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
+CHAT_ID = os.getenv("CHAT_ID")
+EMAIL_SENDER = os.getenv("EMAIL_SENDER")
+EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD")
+EMAIL_RECEIVER = os.getenv("EMAIL_RECEIVER")
+PO_SESSION = os.getenv("PO_SESSION") # كود الجلسة الكامل 42["auth",...]
 
-EMAIL_SENDER = "aa0032bdula@gmail.com"
-EMAIL_PASSWORD = "Gtkp xwbk ptsy rwqg"
-EMAIL_RECEIVER = "aa0032bdula@gmail.com"
-
-TG_BASE = "".join(["https://", "api.", "telegram.", "org/bot", TELEGRAM_TOKEN])
-SMTP_HOST = "".join(["smtp.", "gmail.", "com"])
-
+# الفريمات المطلوبة بالثواني (3 دقائق، 5 دقائق، 10 دقائق)
 TIMEFRAMES = {
-    "نصف دقيقة (S30)": 30,
-    "دقيقة واحدة (M1)": 60
+    "3 دقائق": 180,
+    "5 دقائق": 300,
+    "10 دقائق": 600
 }
 
-OTC_ASSETS = [
-    "EURUSD_otc", "GBPUSD_otc", "USDJPY_otc", "USDCHF_otc", "USDCAD_otc",
-    "AUDUSD_otc", "NZDUSD_otc", "EURGBP_otc", "EURJPY_otc", "EURCHF_otc",
-    "EURAUD_otc", "EURCAD_otc", "EURNZD_otc", "GBPJPY_otc", "GBPCHF_otc",
-    "GBPAUD_otc", "GBPCAD_otc", "GBPNZD_otc", "AUDJPY_otc", "AUDCAD_otc",
-    "AUDCHF_otc", "AUDNZD_otc", "CADJPY_otc", "CADCHF_otc", "CHFJPY_otc",
-    "NZDJPY_otc", "NZDCAD_otc", "NZDCHF_otc", "USDBDT_otc", "USDDZD_otc",
-    "USDMYR_otc", "USDPHP_otc", "YERUSD_otc", "USDINR_otc", "USDIDR_otc",
-    "USDPKR_otc", "USDBRL_otc", "USDMXN_otc", "USDTRY_otc", "USDZAR_otc",
-    "USDSGD_otc", "USDHKD_otc", "USDCNH_otc", "USDARS_otc", "USDCOP_otc",
-    "AAPL_otc", "MSFT_otc", "AMZN_otc", "GOOGL_otc", "META_otc", "TSLA_otc",
-    "NVDA_otc", "NFLX_otc", "AMD_otc", "INTC_otc", "BA_otc", "DIS_otc",
-    "NKE_otc", "MCD_otc", "KO_otc", "PEP_otc", "V_otc", "MA_otc", "JPM_otc",
-    "XOM_otc", "CVX_otc", "WMT_otc", "PG_otc", "JNJ_otc", "PFE_otc",
-    "BABA_otc", "PYPL_otc", "COIN_otc", "UBER_otc", "CRM_otc", "ORCL_otc"
-]
+# ترويسات المتصفح لضمان قبول الاتصال
+HEADERS = {
+    "Origin": "https://pocketoption.com",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+}
 
-ADX_LENGTH = 7
-ADX_LEVEL = 40
-ALERTED = set()
-SAUDI_TZ = timezone(timedelta(hours=3))
+WS_URL = "wss://api-eu.po.market/socket.io/?EIO=4&transport=websocket"
 
-async def fetch_candles_df(bot, symbol, timeframe_sec, wait_sec=3.0):
-    candles = await asyncio.wait_for(
-        bot.get_candles(symbol, timeframe_sec),
-        timeout=wait_sec
-    )
-    if not candles or len(candles) < 20:
-        return None
-    rows = []
-    for c in candles:
-        if isinstance(c, dict):
-            rows.append({
-                "timestamp": c.get("timestamp") or c.get("time"),
-                "open": float(c["open"]),
-                "high": float(c["high"]),
-                "low": float(c["low"]),
-                "close": float(c["close"]),
-            })
-        else:
-            rows.append({
-                "timestamp": getattr(c, "timestamp", None) or getattr(c, "time", None),
-                "open": float(c.open),
-                "high": float(c.high),
-                "low": float(c.low),
-                "close": float(c.close),
-            })
-    df = pd.DataFrame(rows)
-    df["timestamp"] = pd.to_datetime(df["timestamp"], unit="s", errors="coerce")
-    df.set_index("timestamp", inplace=True)
-    df.sort_index(inplace=True)
-    return df
-
-def generate_chart_image(df, adx_df, symbol, payout_str, tf_name, side_label):
-    plot_df = df.tail(45).copy()
-    plot_adx = adx_df.tail(45).copy()
-
-    mc = mpf.make_marketcolors(up='#00c853', down='#ff1744', edge='inherit', wick='inherit')
-    style = mpf.make_mpf_style(
-        base_mpf_style='nightclouds',
-        marketcolors=mc,
-        gridstyle=':',
-        facecolor='#131722',
-        figcolor='#131722'
-    )
-
-    adx_plots = [
-        mpf.make_addplot(plot_adx[f"ADX_{ADX_LENGTH}"], panel=1, color='#ffffff', width=1.8, ylabel='ADX (7)'),
-        mpf.make_addplot([ADX_LEVEL] * len(plot_df), panel=1, color='#ff5252', linestyle='--', width=1.2)
-    ]
-
-    img_path = f"/tmp/{symbol}_{int(time.time())}.png"
-    mpf.plot(
-        plot_df,
-        type='candle',
-        style=style,
-        addplot=adx_plots,
-        panel_ratios=(3, 1),
-        title=f"\n{symbol} {payout_str} | {tf_name} | {side_label}",
-        figsize=(10, 6),
-        savefig=dict(fname=img_path, dpi=130, bbox_inches='tight')
-    )
-    return img_path
-def notify(subject, text, image_path=None, send_email=True):
+def send_telegram(message):
+    if not TELEGRAM_TOKEN or not CHAT_ID:
+        return
+    url = f"https://telegram.org{TELEGRAM_TOKEN}/sendMessage"
     try:
-        if image_path and os.path.exists(image_path):
-            with open(image_path, "rb") as photo:
-                requests.post(
-                    TG_BASE + "/sendPhoto",
-                    data={"chat_id": CHAT_ID, "caption": text},
-                    files={"photo": photo},
-                    timeout=15
-                )
-        else:
-            requests.post(
-                TG_BASE + "/sendMessage",
-                data={"chat_id": CHAT_ID, "text": text},
-                timeout=10
-            )
+        requests.post(url, data={"chat_id": CHAT_ID, "text": message, "parse_mode": "Markdown"}, timeout=10)
     except Exception as e:
-        print("Telegram error:", e)
+        print(f"خطأ تيليجرام: {e}")
 
-    if send_email:
-        try:
-            msg = EmailMessage()
-            msg.set_content(text)
-            msg["Subject"] = subject
-            msg["From"] = EMAIL_SENDER
-            msg["To"] = EMAIL_RECEIVER
-
-            if image_path and os.path.exists(image_path):
-                with open(image_path, "rb") as img:
-                    msg.add_attachment(img.read(), maintype="image", subtype="png", filename="chart.png")
-
-            with smtplib.SMTP_SSL(SMTP_HOST, 465, timeout=15) as s:
-                s.login(EMAIL_SENDER, EMAIL_PASSWORD)
-                s.send_message(msg)
-        except Exception as e:
-            print("Email error:", e)
-
-    if image_path and os.path.exists(image_path):
-        os.remove(image_path)
-
-async def run():
-    print("🔄 جاري الاتصال بالحساب التجريبي في Pocket Option...")
-    bot = AsyncPocketOptionClient(SESSION, is_demo=True, enable_logging=False)
-    await asyncio.wait_for(bot.connect(), timeout=20)
-    await asyncio.sleep(3)
-
-    # إرسال رسالة المصادقة بصيغة sessionToken أيضاً لضمان قبول الخادم الحديث
+def send_email(subject, body):
+    if not EMAIL_SENDER or not EMAIL_PASSWORD or not EMAIL_RECEIVER:
+        return
+    msg = MIMEText(body, 'plain', 'utf-8')
+    msg['Subject'] = subject
+    msg['From'] = EMAIL_SENDER
+    msg['To'] = EMAIL_RECEIVER
     try:
-        ws = getattr(bot, "websocket", None) or getattr(bot, "_websocket", None)
-        if ws and hasattr(ws, "send"):
-            res = ws.send('42["auth",{"sessionToken":"53dab5dcf84255bd06c425f7a38ecbc0","uid":124468137,"lang":"en","currentUrl":"cabinet","isChart":1}]')
-            if asyncio.iscoroutine(res):
-                await res
-            await asyncio.sleep(2)
-    except Exception:
-        pass
-
-    test_err = "نجح السحب"
-    test_count = 0
-    try:
-        test_df = await fetch_candles_df(bot, "EURUSD_otc", 60, wait_sec=8.0)
-        if test_df is not None:
-            test_count = len(test_df)
-        else:
-            test_err = "قائمة شموع فارغة"
+        with smtplib.SMTP_SSL('https://gmail.com', 465, timeout=15) as server:
+            server.login(EMAIL_SENDER, EMAIL_PASSWORD)
+            server.sendmail(EMAIL_SENDER, EMAIL_RECEIVER, msg.as_string())
     except Exception as e:
-        test_err = f"{type(e).__name__}: {e}"
+        print(f"خطأ إيميل: {e}")
 
-    start_time = datetime.now(SAUDI_TZ).strftime("%I:%M:%S %p")
-    notify(
-        "🟢 بدأت المراقبة (تجريبي) - Pocket Option",
-        f"🟢 بدأت المراقبة على {len(OTC_ASSETS)} أصل OTC (فريم S30 و M1)!\n"
-        f"🔍 فحص الاتصال الفوري (EURUSD_otc): {test_count} شمعة ({test_err})\n"
-        f"الوقت: {start_time} (توقيت السعودية)"
+def calculate_adx(candles, period=7):
+    df = pd.DataFrame(candles)
+    # ترتيب الأعمدة حسب صيغة شموع المنصة
+    df.columns = ['time', 'open', 'close', 'high', 'low'] if len(df.columns) == 5 else df.columns
+    
+    high = df['high'].astype(float)
+    low = df['low'].astype(float)
+    close = df['close'].astype(float)
+    
+    plus_dm = high.diff()
+    minus_dm = low.diff()
+    plus_dm[plus_dm < 0] = 0
+    minus_dm[minus_dm > 0] = 0
+    minus_dm = abs(minus_dm)
+    
+    tr1 = pd.DataFrame(high - low)
+    tr2 = pd.DataFrame(abs(high - close.shift(1)))
+    tr3 = pd.DataFrame(abs(low - close.shift(1)))
+    tr = pd.concat([tr1, tr2, tr3], axis=1, join='inner').max(axis=1)
+    
+    atr = tr.ewm(alpha=1/period, adjust=False).mean()
+    plus_di = 100 * (plus_dm.ewm(alpha=1/period, adjust=False).mean() / atr)
+    minus_di = 100 * (minus_dm.ewm(alpha=1/period, adjust=False).mean() / atr)
+    
+    dx = (abs(plus_di - minus_di) / (plus_di + minus_di)) * 100
+    adx = dx.ewm(alpha=1/period, adjust=False).mean()
+    
+    direction = "صعود (شراء) 🟢" if plus_di.iloc[-1] > minus_di.iloc[-1] else "هبوط (بيع) 🔴"
+    return adx.iloc[-2], adx.iloc[-1], direction
+
+async def run_scanner():
+    # 1. إرسال إشعار بدء المراقبة فور التشغيل
+    start_msg = (
+        "✅ **بدأ البوت في مراقبة السوق الآن**\n"
+        "📊 **المؤشر:** ADX 7 (اختراق مستوى 40)\n"
+        "⏱ **الفريمات:** 3، 5، 10 دقائق\n"
+        "🔍 **الأصول:** جميع أزواج وشركات OTC"
     )
+    send_telegram(start_msg)
+    send_email("Pocket Option Bot - بدأ المراقبة", start_msg.replace("*", ""))
 
-    end_time = time.time() + (55 * 60)
+    if not PO_SESSION:
+        print("خطأ: كود الجلسة PO_SESSION غير موجود في Secrets")
+        return
 
-    while time.time() < end_time:
-        try:
-            for symbol in OTC_ASSETS:
+    try:
+        async with websockets.connect(WS_URL, extra_headers=HEADERS) as ws:
+            # مصافحة الاتصال (Socket.IO Handshake)
+            await ws.recv()
+            await ws.send("40")
+            await ws.recv()
+            
+            # إرسال كود الجلسة للمصادقة
+            auth_payload = PO_SESSION if PO_SESSION.startswith('42["auth"') else f'42["auth",{{"session":"{PO_SESSION}","isDemo":1,"uid":0,"platform":1}}]'
+            await ws.send(auth_payload)
+            
+            # استقبال قائمة الأصول المتاحة في المنصة
+            assets_otc = []
+            start_wait = time.time()
+            while time.time() - start_wait < 8:
+                try:
+                    msg = await asyncio.wait_for(ws.recv(), timeout=2)
+                    if "updateAssets" in msg:
+                        data = json.loads(msg[2:])[1]
+                        # استخراج جميع أزواج وشركات OTC المفتوحة فقط
+                        assets_otc = [item[1] for item in data if "_otc" in str(item[1]).lower() and item[14] == 1]
+                        break
+                except asyncio.TimeoutError:
+                    continue
+
+            if not assets_otc:
+                # قائمة احتياطية لأشهر أزواج وشركات OTC في حال تأخر رد السيرفر
+                assets_otc = [
+                    "EURUSD_otc", "GBPUSD_otc", "USDJPY_otc", "AUDCAD_otc", "EURRUB_otc",
+                    "AAPL_otc", "MSFT_otc", "TSLA_otc", "AMZN_otc", "META_otc", "NFLX_otc"
+                ]
+
+            print(f"تم العثور على {len(assets_otc)} أصل OTC نشط. جاري الفحص...")
+
+            # فحص كل أصل على الفريمات الثلاثة
+            for asset in assets_otc:
                 for tf_name, tf_sec in TIMEFRAMES.items():
-                    try:
-                        df = await fetch_candles_df(bot, symbol, tf_sec, wait_sec=3.0)
-                        if df is None or len(df) < 20:
-                            continue
+                    req_id = int(time.time() * 1000)
+                    history_req = f'42["loadHistoryPeriod",{{"asset":"{asset}","index":{req_id},"time":{int(time.time())},"offset":{tf_sec * 40},"period":{tf_sec}}}]'
+                    await ws.send(history_req)
+                    
+                    # انتظار بيانات الشموع
+                    wait_candle = time.time()
+                    while time.time() - wait_candle < 3:
+                        try:
+                            resp = await asyncio.wait_for(ws.recv(), timeout=1)
+                            if "loadHistoryPeriod" in resp or '"candles"' in resp:
+                                parsed = json.loads(resp[2:])[1]
+                                candles = parsed.get("candles", [])
+                                if len(candles) >= 15:
+                                    prev_adx, curr_adx, direction = calculate_adx(candles, period=7)
+                                    
+                                    # شرط الاختراق الصاعد لمستوى 40
+                                    if prev_adx <= 40 and curr_adx > 40:
+                                        alert_msg = (
+                                            f"🚨 **تنبيه اختراق ADX 7** 🚨\n\n"
+                                            f"💱 **الزوج / الشركة:** `{asset}`\n"
+                                            f"🧭 **الاتجاه:** {direction}\n"
+                                            f"📈 **الاختراق:** `{curr_adx:.2f}` (اخترق مستوى 40)\n"
+                                            f"⏱ **الفريم:** {tf_name}"
+                                        )
+                                        send_telegram(alert_msg)
+                                        send_email(
+                                            f"اختراق ADX 40: {asset} ({tf_name})",
+                                            alert_msg.replace("*", "").replace("`", "")
+                                        )
+                                break
+                        except asyncio.TimeoutError:
+                            break
+                    await asyncio.sleep(0.2) # فاصل بسيط لتجنب حظر الطلبات
 
-                        adx = ta.adx(df["high"], df["low"], df["close"], length=ADX_LENGTH)
-                        val = float(adx[f"ADX_{ADX_LENGTH}"].iloc[-1])
-                        prev1 = float(adx[f"ADX_{ADX_LENGTH}"].iloc[-2])
-                        prev2 = float(adx[f"ADX_{ADX_LENGTH}"].iloc[-3])
-                        plus_di = float(adx[f"DMP_{ADX_LENGTH}"].iloc[-1])
-                        minus_di = float(adx[f"DMN_{ADX_LENGTH}"].iloc[-1])
-
-                        key = (symbol, tf_sec, str(df.index[-1]))
-                        if val >= ADX_LEVEL and (prev1 < ADX_LEVEL or prev2 < ADX_LEVEL) and key not in ALERTED:
-                            ALERTED.add(key)
-                            is_buy = plus_di > minus_di
-                            side_ar = "صعود قوي (BUY) 🟢" if is_buy else "هبوط قوي (SELL) 🔴"
-                            side_en = "STRONG BUY" if is_buy else "STRONG SELL"
-                            saudi_time = datetime.now(SAUDI_TZ).strftime("%I:%M:%S %p")
-
-                            img_file = generate_chart_image(df, adx, symbol, "(OTC)", tf_name, side_en)
-                            msg_text = (
-                                f"🚨 انطلاقة سريعة ADX فوق {ADX_LEVEL}!\n"
-                                f"الأصل: {symbol}\n"
-                                f"الفريم: {tf_name}\n"
-                                f"الاتجاه: {side_ar}\n"
-                                f"قيمة ADX: {val:.2f}\n"
-                                f"السعر الحالي: {df['close'].iloc[-1]}\n"
-                                f"الوقت: {saudi_time} (توقيت السعودية)"
-                            )
-                            print(f"🚨 تنبيه: {symbol} | {tf_name} | ADX={val:.2f}")
-                            notify(f"🚨 إشارة سريعة {symbol} - {tf_name}", msg_text, img_file)
-                    except Exception:
-                        pass
-                    await asyncio.sleep(0.02)
-            await asyncio.sleep(0.5)
-        except Exception as e:
-            print("Reconnecting:", e)
-            await asyncio.sleep(3)
-            await bot.connect()
+    except Exception as e:
+        err_msg = f"⚠️ تعذر الاتصال بمنصة Pocket Option (تأكد من صلاحية كود الجلسة): {e}"
+        print(err_msg)
+        send_telegram(err_msg)
 
 if __name__ == "__main__":
-    asyncio.run(run())
+    asyncio.run(run_scanner())
