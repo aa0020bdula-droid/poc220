@@ -90,7 +90,6 @@ async def get_filtered_otc_assets(client):
     """جلب جميع أزواج وشركات OTC المفتوحة وفلترتها لنسبة ربح 91% و 92% فقط"""
     filtered = {}
     
-    # محاولة جلب القائمة الحية مباشرة من بيانات المنصة
     raw_assets = getattr(client, "assets", None) or getattr(client, "available_assets", None)
     if callable(raw_assets):
         try:
@@ -120,7 +119,6 @@ async def get_filtered_otc_assets(client):
                 if "_otc" in symbol.lower() and is_open and payout in TARGET_PAYOUTS:
                     filtered[symbol] = payout
 
-    # قائمة شاملة لجميع أزواج العملات وشركات OTC كخيار احتياطي في حال عدم إرجاع نسبة الربح من الخادم
     if not filtered:
         all_otc_fallback = [
             # أزواج العملات OTC
@@ -149,7 +147,6 @@ async def get_filtered_otc_assets(client):
             "GE_otc", "MMM_otc", "CAT_otc", "HON_otc", "UNH_otc", "HD_otc",
             "LOW_otc", "COST_otc", "TGT_otc", "PG_otc", "UL_otc", "SONY_otc"
         ]
-        # إذا توفرت دالة فحص نسبة الربح لكل أصل في المكتبة
         if hasattr(client, "get_payout"):
             for sym in all_otc_fallback:
                 try:
@@ -159,7 +156,6 @@ async def get_filtered_otc_assets(client):
                 except Exception:
                     continue
         else:
-            # في حال عدم توفر استعلام النسبة، يتم فحص القائمة الشاملة وتوضيح ذلك
             for sym in all_otc_fallback:
                 filtered[sym] = "91-92%"
 
@@ -195,7 +191,6 @@ async def run_scanner():
                     if candles is not None and len(candles) >= 15:
                         prev_adx, curr_adx, direction = calculate_adx(candles, period=7)
                         
-                        # شرط الاختراق الفوري لمستوى 40 صعوداً
                         if prev_adx <= 40 and curr_adx > 40:
                             payout_str = f"{payout}%" if isinstance(payout, int) else payout
                             alert_msg = (
