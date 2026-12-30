@@ -1,71 +1,64 @@
 import os
-import json
-import time
 import asyncio
 import smtplib
 from email.mime.text import MIMEText
 import requests
 import pandas as pd
-import numpy as np
-import websockets
+from pocketoptionapi_async import AsyncPocketOptionClient
 
-# الإعدادات
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN") or "8835837920:AAG6ZdjZsu5PQK5TXlogXr-mZEW5n6wFySE"
-CHAT_ID = os.getenv("CHAT_ID") or "620712460"
+# قراءة الإعدادات السرية من GitHub Secrets
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
+CHAT_ID = os.getenv("CHAT_ID")
 EMAIL_SENDER = os.getenv("EMAIL_SENDER")
 EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD")
 EMAIL_RECEIVER = os.getenv("EMAIL_RECEIVER")
+PO_SESSION = os.getenv("PO_SESSION")
 
-PO_SESSION = os.getenv("PO_SESSION") or '42["auth",{"sessionToken":"6688ca4b89efbaa8ea7ceaff184e742b","uid":147490366,"lang":"en","currentUrl":"cabinet","isChart":1}]'
-
+# الفريمات المطلوبة بالثواني (3 دقائق، 5 دقائق، 10 دقائق)
 TIMEFRAMES = {
     "3 دقائق": 180,
     "5 دقائق": 300,
     "10 دقائق": 600
 }
 
-HEADERS = {
-    "Origin": "https://pocketoption.com",
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-}
-
-WS_URL = "wss://api-eu.po.market/socket.io/?EIO=4&transport=websocket"
-
 def send_telegram(message):
     if not TELEGRAM_TOKEN or not CHAT_ID:
+        print("تنبيه: بيانات تيليجرام غير مضافة في Secrets")
         return
-    # الرابط الصحيح لتيليجرام
-    url = "https://telegram.org" + str(TELEGRAM_TOKEN).strip() + "/sendMessage"
+    url = f"https://telegram.org{TELEGRAM_TOKEN.strip()}/sendMessage"
     try:
-        res = requests.post(url, data={"chat_id": str(CHAT_ID).strip(), "text": message, "parse_mode": "Markdown"}, timeout=10)
-        if res.status_code != 200:
-            print(f"رد تيليجرام: {res.text}")
+        res = requests.post(
+            url,
+            data={"chat_id": str(CHAT_ID).strip(), "text": message, "parse_mode": "Markdown"},
+            timeout=10
+        )
+        if res.status_code == 200:
+            print("✅ تم إرسال رسالة تيليجرام بنجاح!")
         else:
-            print("تم إرسال رسالة تيليجرام بنجاح!")
+            print(f"❌ رد تيليجرام: {res.text}")
     except Exception as e:
-        print(f"خطأ تيليجرام: {e}")
+        print(f"❌ خطأ تيليجرام: {e}")
 
 def send_email(subject, body):
     if not EMAIL_SENDER or not EMAIL_PASSWORD or not EMAIL_RECEIVER:
+        print("تنبيه: بيانات الإيميل غير مكتملة في Secrets")
         return
     msg = MIMEText(body, 'plain', 'utf-8')
     msg['Subject'] = subject
-    msg['From'] = EMAIL_SENDER
-    msg['To'] = EMAIL_RECEIVER
+    msg['From'] = EMAIL_SENDER.strip()
+    msg['To'] = EMAIL_RECEIVER.strip()
     try:
+        # إزالة أي مسافات محتملة من كلمة مرور التطبيقات
+        clean_pass = EMAIL_PASSWORD.replace(" ", "").strip()
         with smtplib.SMTP_SSL("https://gmail.com", 465, timeout=15) as server:
-            server.login(EMAIL_SENDER, EMAIL_PASSWORD)
-            server.sendmail(EMAIL_SENDER, EMAIL_RECEIVER, msg.as_string())
-            print("تم إرسال الإيميل بنجاح!")
+            server.login(EMAIL_SENDER.strip(), clean_pass)
+            server.sendmail(EMAIL_SENDER.strip(), EMAIL_RECEIVER.strip(), msg.as_string())
+            print("✅ تم إرسال الإيميل بنجاح!")
     except Exception as e:
-        print(f"خطأ إيميل: {e}")
+        print(f"❌ خطأ إيميل: {e}")
 
 def calculate_adx(candles, period=7):
     df = pd.DataFrame(candles)
-    if len(df.columns) >= 5:
-        df = df.iloc[:, :5]
-        df.columns = ['time', 'open', 'close', 'high', 'low']
-    
     high = df['high'].astype(float)
     low = df['low'].astype(float)
     close = df['close'].astype(float)
@@ -91,15 +84,8 @@ def calculate_adx(candles, period=7):
     direction = "صعود (شراء) 🟢" if plus_di.iloc[-1] > minus_di.iloc[-1] else "هبوط (بيع) 🔴"
     return adx.iloc[-2], adx.iloc[-1], direction
 
-async def keep_alive(ws):
-    while True:
-        try:
-            await asyncio.sleep(15)
-            await ws.send("2")
-        except Exception:
-            break
-
 async def run_scanner():
+    # 1. إرسال إشعار بدء المراقبة فور التشغيل
     start_msg = (
         "✅ **بدأ البوت في مراقبة السوق الآن**\n"
         "📊 **المؤشر:** ADX 7 (اختراق مستوى 40)\n"
@@ -110,104 +96,57 @@ async def run_scanner():
     send_telegram(start_msg)
     send_email("Pocket Option Bot - بدأ المراقبة", start_msg.replace("*", ""))
 
-    # قائمة الخوادم البديلة في حال إغلاق أحدها للاتصال
-    servers = [
-        "wss://api-eu.po.market/socket.io/?EIO=4&transport=websocket",
-        "wss://api-us-north.po.market/socket.io/?EIO=4&transport=websocket",
-        "wss://api-asia.po.market/socket.io/?EIO=4&transport=websocket"
-    ]
+    if not PO_SESSION:
+        print("❌ خطأ: كود الجلسة PO_SESSION غير موجود في Secrets")
+        return
 
-    connected = False
-    for ws_url in servers:
-        try:
-            print(f"محاولة الاتصال بالخادم: {ws_url}")
-            async with websockets.connect(ws_url, additional_headers=HEADERS, ping_interval=None) as ws:
-                ping_task = asyncio.create_task(keep_alive(ws))
-                
-                await ws.recv()
-                await ws.send("40")
-                await ws.recv()
-                
-                auth_payload = PO_SESSION if PO_SESSION.startswith('42["auth"') else f'42["auth",{{"sessionToken":"{PO_SESSION}","uid":147490366,"lang":"en","currentUrl":"cabinet","isChart":1}}]'
-                await ws.send(auth_payload)
-                
-                assets_otc = []
-                start_wait = time.time()
-                while time.time() - start_wait < 8:
-                    try:
-                        msg = await asyncio.wait_for(ws.recv(), timeout=2)
-                        if msg == "2":
-                            await ws.send("3")
-                        if "auth/success" in msg:
-                            print("تم تسجيل الدخول في Pocket Option بنجاح!")
-                            connected = True
-                        if "updateAssets" in msg:
-                            data = json.loads(msg[2:])[1]
-                            assets_otc = [item[1] for item in data if "_otc" in str(item[1]).lower() and item[14] == 1]
-                            break
-                    except asyncio.TimeoutError:
-                        continue
+    try:
+        client = AsyncPocketOptionClient(ssid=PO_SESSION.strip(), is_demo=True)
+        await client.connect()
+        await asyncio.sleep(3)
 
-                if not connected and not assets_otc:
-                    ping_task.cancel()
-                    continue
+        # قائمة أزواج العملات والشركات OTC
+        assets_otc = [
+            "EURUSD_otc", "GBPUSD_otc", "USDJPY_otc", "AUDCAD_otc", "EURRUB_otc",
+            "USDCHF_otc", "USDCAD_otc", "NZDUSD_otc", "EURJPY_otc", "GBPJPY_otc",
+            "AUDUSD_otc", "EURGBP_otc", "AUDJPY_otc", "CADJPY_otc", "CHFJPY_otc",
+            "AAPL_otc", "MSFT_otc", "TSLA_otc", "AMZN_otc", "META_otc", "NFLX_otc",
+            "NVDA_otc", "GOOGL_otc", "INTC_otc", "AMD_otc", "BA_otc", "DIS_otc", "JNJ_otc"
+        ]
 
-                if not assets_otc:
-                    assets_otc = [
-                        "EURUSD_otc", "GBPUSD_otc", "USDJPY_otc", "AUDCAD_otc", "EURRUB_otc",
-                        "USDCHF_otc", "USDCAD_otc", "NZDUSD_otc", "EURJPY_otc", "GBPJPY_otc",
-                        "AAPL_otc", "MSFT_otc", "TSLA_otc", "AMZN_otc", "META_otc", "NFLX_otc", "NVDA_otc"
-                    ]
+        print(f"جاري فحص {len(assets_otc)} أصل OTC على الفريمات الثلاثة...")
 
-                print(f"تم العثور على {len(assets_otc)} أصل OTC نشط. جاري فحص الشموع...")
-
-                for asset in assets_otc:
-                    for tf_name, tf_sec in TIMEFRAMES.items():
-                        req_id = int(time.time() * 1000)
-                        history_req = f'42["loadHistoryPeriod",{{"asset":"{asset}","index":{req_id},"time":{int(time.time())},"offset":{tf_sec * 40},"period":{tf_sec}}}]'
-                        await ws.send(history_req)
+        for asset in assets_otc:
+            for tf_name, tf_sec in TIMEFRAMES.items():
+                try:
+                    candles = await client.get_candles(asset, timeframe=tf_sec, count=40)
+                    if candles is not None and len(candles) >= 15:
+                        prev_adx, curr_adx, direction = calculate_adx(candles, period=7)
                         
-                        wait_candle = time.time()
-                        while time.time() - wait_candle < 3:
-                            try:
-                                resp = await asyncio.wait_for(ws.recv(), timeout=1)
-                                if resp == "2":
-                                    await ws.send("3")
-                                elif "loadHistoryPeriod" in resp or '"candles"' in resp:
-                                    parsed = json.loads(resp[2:])[1]
-                                    candles = parsed.get("candles", [])
-                                    if len(candles) >= 15:
-                                        prev_adx, curr_adx, direction = calculate_adx(candles, period=7)
-                                        
-                                        if prev_adx <= 40 and curr_adx > 40:
-                                            alert_msg = (
-                                                f"🚨 **تنبيه اختراق ADX 7** 🚨\n\n"
-                                                f"💱 **الزوج / الشركة:** `{asset}`\n"
-                                                f"🧭 **الاتجاه:** {direction}\n"
-                                                f"📈 **الاختراق:** `{curr_adx:.2f}` (اخترق مستوى 40)\n"
-                                                f"⏱ **الفريم:** {tf_name}"
-                                            )
-                                            print(f"تم رصد اختراق: {asset} على فريم {tf_name}")
-                                            send_telegram(alert_msg)
-                                            send_email(
-                                                f"اختراق ADX 40: {asset} ({tf_name})",
-                                                alert_msg.replace("*", "").replace("`", "")
-                                            )
-                                    break
-                            except asyncio.TimeoutError:
-                                break
-                        await asyncio.sleep(0.15)
-                
-                ping_task.cancel()
-                print("اكتملت جولة الفحص بنجاح!")
-                break
+                        # شرط الاختراق الفوري لمستوى 40 صعوداً
+                        if prev_adx <= 40 and curr_adx > 40:
+                            alert_msg = (
+                                f"🚨 **تنبيه اختراق ADX 7** 🚨\n\n"
+                                f"💱 **الزوج / الشركة:** `{asset}`\n"
+                                f"🧭 **الاتجاه:** {direction}\n"
+                                f"📈 **الاختراق:** `{curr_adx:.2f}` (اخترق مستوى 40)\n"
+                                f"⏱ **الفريم:** {tf_name}"
+                            )
+                            print(f"🚨 تم رصد اختراق: {asset} ({tf_name})")
+                            send_telegram(alert_msg)
+                            send_email(
+                                f"اختراق ADX 40: {asset} ({tf_name})",
+                                alert_msg.replace("*", "").replace("`", "")
+                            )
+                except Exception:
+                    continue
+                await asyncio.sleep(0.2)
 
-        except Exception as e:
-            print(f"محاولة الخادم التالي بسبب: {e}")
-            continue
+        await client.disconnect()
+        print("✅ اكتملت جولة الفحص بنجاح!")
 
-    if not connected:
-        err_msg = "⚠️ تعذر المصادقة مع Pocket Option (يرجى تحديث كود الجلسة PO_SESSION من المتصفح)."
+    except Exception as e:
+        err_msg = f"⚠️ تنبيه من البوت: {e}"
         print(err_msg)
         send_telegram(err_msg)
 
