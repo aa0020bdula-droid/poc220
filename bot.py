@@ -6,9 +6,6 @@ from datetime import datetime, timezone, timedelta
 from email.message import EmailMessage
 from pocketoptionapi_async import AsyncPocketOptionClient
 
-# ==========================================
-# 1. إعداداتك الخاصة
-# ==========================================
 SESSION = '42["auth",{"session":"53dab5dcf84255bd06c425f7a38ecbc0","isDemo":0,"uid":124468137,"platform":2}]'
 TELEGRAM_TOKEN = "9260031526:AAEVuG8cM595Xcm56-nRP_5oi9ahddpMVts"
 CHAT_ID = "620712460"
@@ -20,9 +17,6 @@ EMAIL_RECEIVER = "aa0032bdula@gmail.com"
 TG_BASE = "".join(["https://", "api.", "telegram.", "org/bot", TELEGRAM_TOKEN])
 SMTP_HOST = "".join(["smtp.", "gmail.", "com"])
 
-# ==========================================
-# 2. جميع أزواج العملات وأسهم الشركات OTC
-# ==========================================
 TIMEFRAMES = {
     "نصف دقيقة (S30)": 30,
     "دقيقة واحدة (M1)": 60
@@ -51,21 +45,36 @@ ALERTED = set()
 SAUDI_TZ = timezone(timedelta(hours=3))
 
 async def fetch_candles_df(bot, symbol, timeframe_sec):
-    candles = await asyncio.wait_for(
-        bot.get_candles(asset=symbol, timeframe=timeframe_sec),
-        timeout=6
-    )
+    try:
+        candles = await asyncio.wait_for(
+            bot.get_candles(symbol, timeframe_sec, 60),
+            timeout=6
+        )
+    except TypeError:
+        candles = await asyncio.wait_for(
+            bot.get_candles(symbol, timeframe_sec),
+            timeout=6
+        )
     if not candles or len(candles) < 20:
         return None
     rows = []
     for c in candles:
-        rows.append({
-            "timestamp": getattr(c, "timestamp", None) or c["timestamp"],
-            "open": float(getattr(c, "open", None) or c["open"]),
-            "high": float(getattr(c, "high", None) or c["high"]),
-            "low": float(getattr(c, "low", None) or c["low"]),
-            "close": float(getattr(c, "close", None) or c["close"]),
-        })
+        if isinstance(c, dict):
+            rows.append({
+                "timestamp": c.get("timestamp") or c.get("time"),
+                "open": float(c["open"]),
+                "high": float(c["high"]),
+                "low": float(c["low"]),
+                "close": float(c["close"]),
+            })
+        else:
+            rows.append({
+                "timestamp": getattr(c, "timestamp", None) or getattr(c, "time", None),
+                "open": float(c.open),
+                "high": float(c.high),
+                "low": float(c.low),
+                "close": float(c.close),
+            })
     df = pd.DataFrame(rows)
     df["timestamp"] = pd.to_datetime(df["timestamp"], unit="s", errors="coerce")
     df.set_index("timestamp", inplace=True)
@@ -175,7 +184,7 @@ async def check_telegram_commands(bot, last_update_id):
                 )
                 notify("", caption, img_file, send_email=False)
             else:
-                requests.post(TG_BASE + "/sendMessage", data={"chat_id": CHAT_ID, "text": f"⚠️ لم يرجع الخادم شموعاً لـ {symbol} (تأكد من تحديث SESSION إذا استمرت المشكلة)."}, timeout=5)
+                requests.post(TG_BASE + "/sendMessage", data={"chat_id": CHAT_ID, "text": f"⚠️ لم يرجع الخادم شموعاً لـ {symbol}"}, timeout=5)
     except Exception:
         pass
     return last_update_id
@@ -199,7 +208,7 @@ async def run():
 
     while time.time() < end_time:
         success_count = 0
-        last_error = "الخادم أعاد قائمة شموع فارغة (قد تحتاج لتجديد كود SESSION)"
+        last_error = "الخادم أعاد قائمة شموع فارغة"
         highest_adx = (0, "", "")
 
         try:
