@@ -18,7 +18,6 @@ EMAIL_RECEIVER = os.getenv("EMAIL_RECEIVER")
 
 PO_SESSION = os.getenv("PO_SESSION") or '42["auth",{"sessionToken":"6688ca4b89efbaa8ea7ceaff184e742b","uid":147490366,"lang":"en","currentUrl":"cabinet","isChart":1}]'
 
-# الفريمات المطلوبة بالثواني (3 دقائق، 5 دقائق، 10 دقائق)
 TIMEFRAMES = {
     "3 دقائق": 180,
     "5 دقائق": 300,
@@ -35,11 +34,14 @@ WS_URL = "wss://api-eu.po.market/socket.io/?EIO=4&transport=websocket"
 def send_telegram(message):
     if not TELEGRAM_TOKEN or not CHAT_ID:
         return
-    url = f"https://telegram.org{TELEGRAM_TOKEN}/sendMessage"
+    # الرابط الصحيح لتيليجرام
+    url = "https://telegram.org" + str(TELEGRAM_TOKEN).strip() + "/sendMessage"
     try:
-        res = requests.post(url, data={"chat_id": CHAT_ID, "text": message, "parse_mode": "Markdown"}, timeout=10)
+        res = requests.post(url, data={"chat_id": str(CHAT_ID).strip(), "text": message, "parse_mode": "Markdown"}, timeout=10)
         if res.status_code != 200:
             print(f"رد تيليجرام: {res.text}")
+        else:
+            print("تم إرسال رسالة تيليجرام بنجاح!")
     except Exception as e:
         print(f"خطأ تيليجرام: {e}")
 
@@ -51,9 +53,10 @@ def send_email(subject, body):
     msg['From'] = EMAIL_SENDER
     msg['To'] = EMAIL_RECEIVER
     try:
-        with smtplib.SMTP_SSL('https://gmail.com', 465, timeout=15) as server:
+        with smtplib.SMTP_SSL("https://gmail.com", 465, timeout=15) as server:
             server.login(EMAIL_SENDER, EMAIL_PASSWORD)
             server.sendmail(EMAIL_SENDER, EMAIL_RECEIVER, msg.as_string())
+            print("تم إرسال الإيميل بنجاح!")
     except Exception as e:
         print(f"خطأ إيميل: {e}")
 
@@ -88,8 +91,15 @@ def calculate_adx(candles, period=7):
     direction = "صعود (شراء) 🟢" if plus_di.iloc[-1] > minus_di.iloc[-1] else "هبوط (بيع) 🔴"
     return adx.iloc[-2], adx.iloc[-1], direction
 
+async def keep_alive(ws):
+    while True:
+        try:
+            await asyncio.sleep(15)
+            await ws.send("2")
+        except Exception:
+            break
+
 async def run_scanner():
-    # 1. إرسال إشعار بدء المراقبة
     start_msg = (
         "✅ **بدأ البوت في مراقبة السوق الآن**\n"
         "📊 **المؤشر:** ADX 7 (اختراق مستوى 40)\n"
@@ -100,78 +110,104 @@ async def run_scanner():
     send_telegram(start_msg)
     send_email("Pocket Option Bot - بدأ المراقبة", start_msg.replace("*", ""))
 
-    try:
-        # استخدام additional_headers المتوافقة مع إصدار websockets الحديث
-        async with websockets.connect(WS_URL, additional_headers=HEADERS) as ws:
-            await ws.recv()
-            await ws.send("40")
-            await ws.recv()
-            
-            auth_payload = PO_SESSION if PO_SESSION.startswith('42["auth"') else f'42["auth",{{"sessionToken":"{PO_SESSION}","uid":147490366,"lang":"en","currentUrl":"cabinet","isChart":1}}]'
-            await ws.send(auth_payload)
-            
-            assets_otc = []
-            start_wait = time.time()
-            while time.time() - start_wait < 8:
-                try:
-                    msg = await asyncio.wait_for(ws.recv(), timeout=2)
-                    if "auth/success" in msg:
-                        print("تم تسجيل الدخول في Pocket Option بنجاح!")
-                    if "updateAssets" in msg:
-                        data = json.loads(msg[2:])[1]
-                        assets_otc = [item[1] for item in data if "_otc" in str(item[1]).lower() and item[14] == 1]
-                        break
-                except asyncio.TimeoutError:
+    # قائمة الخوادم البديلة في حال إغلاق أحدها للاتصال
+    servers = [
+        "wss://api-eu.po.market/socket.io/?EIO=4&transport=websocket",
+        "wss://api-us-north.po.market/socket.io/?EIO=4&transport=websocket",
+        "wss://api-asia.po.market/socket.io/?EIO=4&transport=websocket"
+    ]
+
+    connected = False
+    for ws_url in servers:
+        try:
+            print(f"محاولة الاتصال بالخادم: {ws_url}")
+            async with websockets.connect(ws_url, additional_headers=HEADERS, ping_interval=None) as ws:
+                ping_task = asyncio.create_task(keep_alive(ws))
+                
+                await ws.recv()
+                await ws.send("40")
+                await ws.recv()
+                
+                auth_payload = PO_SESSION if PO_SESSION.startswith('42["auth"') else f'42["auth",{{"sessionToken":"{PO_SESSION}","uid":147490366,"lang":"en","currentUrl":"cabinet","isChart":1}}]'
+                await ws.send(auth_payload)
+                
+                assets_otc = []
+                start_wait = time.time()
+                while time.time() - start_wait < 8:
+                    try:
+                        msg = await asyncio.wait_for(ws.recv(), timeout=2)
+                        if msg == "2":
+                            await ws.send("3")
+                        if "auth/success" in msg:
+                            print("تم تسجيل الدخول في Pocket Option بنجاح!")
+                            connected = True
+                        if "updateAssets" in msg:
+                            data = json.loads(msg[2:])[1]
+                            assets_otc = [item[1] for item in data if "_otc" in str(item[1]).lower() and item[14] == 1]
+                            break
+                    except asyncio.TimeoutError:
+                        continue
+
+                if not connected and not assets_otc:
+                    ping_task.cancel()
                     continue
 
-            if not assets_otc:
-                assets_otc = [
-                    "EURUSD_otc", "GBPUSD_otc", "USDJPY_otc", "AUDCAD_otc", "EURRUB_otc",
-                    "USDCHF_otc", "USDCAD_otc", "NZDUSD_otc", "EURJPY_otc", "GBPJPY_otc",
-                    "AAPL_otc", "MSFT_otc", "TSLA_otc", "AMZN_otc", "META_otc", "NFLX_otc", "NVDA_otc"
-                ]
+                if not assets_otc:
+                    assets_otc = [
+                        "EURUSD_otc", "GBPUSD_otc", "USDJPY_otc", "AUDCAD_otc", "EURRUB_otc",
+                        "USDCHF_otc", "USDCAD_otc", "NZDUSD_otc", "EURJPY_otc", "GBPJPY_otc",
+                        "AAPL_otc", "MSFT_otc", "TSLA_otc", "AMZN_otc", "META_otc", "NFLX_otc", "NVDA_otc"
+                    ]
 
-            print(f"تم العثور على {len(assets_otc)} أصل OTC نشط. جاري فحص الشموع...")
+                print(f"تم العثور على {len(assets_otc)} أصل OTC نشط. جاري فحص الشموع...")
 
-            for asset in assets_otc:
-                for tf_name, tf_sec in TIMEFRAMES.items():
-                    req_id = int(time.time() * 1000)
-                    history_req = f'42["loadHistoryPeriod",{{"asset":"{asset}","index":{req_id},"time":{int(time.time())},"offset":{tf_sec * 40},"period":{tf_sec}}}]'
-                    await ws.send(history_req)
-                    
-                    wait_candle = time.time()
-                    while time.time() - wait_candle < 3:
-                        try:
-                            resp = await asyncio.wait_for(ws.recv(), timeout=1)
-                            if "loadHistoryPeriod" in resp or '"candles"' in resp:
-                                parsed = json.loads(resp[2:])[1]
-                                candles = parsed.get("candles", [])
-                                if len(candles) >= 15:
-                                    prev_adx, curr_adx, direction = calculate_adx(candles, period=7)
-                                    
-                                    if prev_adx <= 40 and curr_adx > 40:
-                                        alert_msg = (
-                                            f"🚨 **تنبيه اختراق ADX 7** 🚨\n\n"
-                                            f"💱 **الزوج / الشركة:** `{asset}`\n"
-                                            f"🧭 **الاتجاه:** {direction}\n"
-                                            f"📈 **الاختراق:** `{curr_adx:.2f}` (اخترق مستوى 40)\n"
-                                            f"⏱ **الفريم:** {tf_name}"
-                                        )
-                                        print(f"تم رصد اختراق: {asset} على فريم {tf_name}")
-                                        send_telegram(alert_msg)
-                                        send_email(
-                                            f"اختراق ADX 40: {asset} ({tf_name})",
-                                            alert_msg.replace("*", "").replace("`", "")
-                                        )
+                for asset in assets_otc:
+                    for tf_name, tf_sec in TIMEFRAMES.items():
+                        req_id = int(time.time() * 1000)
+                        history_req = f'42["loadHistoryPeriod",{{"asset":"{asset}","index":{req_id},"time":{int(time.time())},"offset":{tf_sec * 40},"period":{tf_sec}}}]'
+                        await ws.send(history_req)
+                        
+                        wait_candle = time.time()
+                        while time.time() - wait_candle < 3:
+                            try:
+                                resp = await asyncio.wait_for(ws.recv(), timeout=1)
+                                if resp == "2":
+                                    await ws.send("3")
+                                elif "loadHistoryPeriod" in resp or '"candles"' in resp:
+                                    parsed = json.loads(resp[2:])[1]
+                                    candles = parsed.get("candles", [])
+                                    if len(candles) >= 15:
+                                        prev_adx, curr_adx, direction = calculate_adx(candles, period=7)
+                                        
+                                        if prev_adx <= 40 and curr_adx > 40:
+                                            alert_msg = (
+                                                f"🚨 **تنبيه اختراق ADX 7** 🚨\n\n"
+                                                f"💱 **الزوج / الشركة:** `{asset}`\n"
+                                                f"🧭 **الاتجاه:** {direction}\n"
+                                                f"📈 **الاختراق:** `{curr_adx:.2f}` (اخترق مستوى 40)\n"
+                                                f"⏱ **الفريم:** {tf_name}"
+                                            )
+                                            print(f"تم رصد اختراق: {asset} على فريم {tf_name}")
+                                            send_telegram(alert_msg)
+                                            send_email(
+                                                f"اختراق ADX 40: {asset} ({tf_name})",
+                                                alert_msg.replace("*", "").replace("`", "")
+                                            )
+                                    break
+                            except asyncio.TimeoutError:
                                 break
-                        except asyncio.TimeoutError:
-                            break
-                    await asyncio.sleep(0.15)
-            
-            print("اكتملت جولة الفحص بنجاح!")
+                        await asyncio.sleep(0.15)
+                
+                ping_task.cancel()
+                print("اكتملت جولة الفحص بنجاح!")
+                break
 
-    except Exception as e:
-        err_msg = f"⚠️ خطأ في الاتصال بمنصة Pocket Option: {e}"
+        except Exception as e:
+            print(f"محاولة الخادم التالي بسبب: {e}")
+            continue
+
+    if not connected:
+        err_msg = "⚠️ تعذر المصادقة مع Pocket Option (يرجى تحديث كود الجلسة PO_SESSION من المتصفح)."
         print(err_msg)
         send_telegram(err_msg)
 
