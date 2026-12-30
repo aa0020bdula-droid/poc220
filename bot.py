@@ -21,7 +21,7 @@ TG_BASE = "".join(["https://", "api.", "telegram.", "org/bot", TELEGRAM_TOKEN])
 SMTP_HOST = "".join(["smtp.", "gmail.", "com"])
 
 # ==========================================
-# 2. إعدادات الفريمات السريعة (30 ثانية و 1 دقيقة)
+# 2. جميع أزواج العملات وأسهم الشركات OTC
 # ==========================================
 TIMEFRAMES = {
     "نصف دقيقة (S30)": 30,
@@ -29,24 +29,52 @@ TIMEFRAMES = {
 }
 
 OTC_ASSETS = [
-    "EURUSD_otc", "GBPUSD_otc", "USDJPY_otc", "USDCAD_otc", "AUDUSD_otc",
-    "EURJPY_otc", "EURAUD_otc", "GBPJPY_otc", "AUDCAD_otc", "CADJPY_otc",
-    "CHFJPY_otc", "USDBDT_otc", "USDDZD_otc", "USDMYR_otc", "USDINR_otc",
-    "AAPL_otc", "TSLA_otc", "NVDA_otc", "AMZN_otc", "META_otc"
+    "EURUSD_otc", "GBPUSD_otc", "USDJPY_otc", "USDCHF_otc", "USDCAD_otc",
+    "AUDUSD_otc", "NZDUSD_otc", "EURGBP_otc", "EURJPY_otc", "EURCHF_otc",
+    "EURAUD_otc", "EURCAD_otc", "EURNZD_otc", "GBPJPY_otc", "GBPCHF_otc",
+    "GBPAUD_otc", "GBPCAD_otc", "GBPNZD_otc", "AUDJPY_otc", "AUDCAD_otc",
+    "AUDCHF_otc", "AUDNZD_otc", "CADJPY_otc", "CADCHF_otc", "CHFJPY_otc",
+    "NZDJPY_otc", "NZDCAD_otc", "NZDCHF_otc", "USDBDT_otc", "USDDZD_otc",
+    "USDMYR_otc", "USDPHP_otc", "YERUSD_otc", "USDINR_otc", "USDIDR_otc",
+    "USDPKR_otc", "USDBRL_otc", "USDMXN_otc", "USDTRY_otc", "USDZAR_otc",
+    "USDSGD_otc", "USDHKD_otc", "USDCNH_otc", "USDARS_otc", "USDCOP_otc",
+    "AAPL_otc", "MSFT_otc", "AMZN_otc", "GOOGL_otc", "META_otc", "TSLA_otc",
+    "NVDA_otc", "NFLX_otc", "AMD_otc", "INTC_otc", "BA_otc", "DIS_otc",
+    "NKE_otc", "MCD_otc", "KO_otc", "PEP_otc", "V_otc", "MA_otc", "JPM_otc",
+    "XOM_otc", "CVX_otc", "WMT_otc", "PG_otc", "JNJ_otc", "PFE_otc",
+    "BABA_otc", "PYPL_otc", "COIN_otc", "UBER_otc", "CRM_otc", "ORCL_otc"
 ]
 
-ALLOWED_PAYOUTS = {91, 92}
 ADX_LENGTH = 7
 ADX_LEVEL = 40
 ALERTED = set()
 SAUDI_TZ = timezone(timedelta(hours=3))
 
+async def fetch_candles_df(bot, symbol, timeframe_sec):
+    candles = await asyncio.wait_for(
+        bot.get_candles(asset=symbol, timeframe=timeframe_sec),
+        timeout=6
+    )
+    if not candles or len(candles) < 20:
+        return None
+    rows = []
+    for c in candles:
+        rows.append({
+            "timestamp": getattr(c, "timestamp", None) or c["timestamp"],
+            "open": float(getattr(c, "open", None) or c["open"]),
+            "high": float(getattr(c, "high", None) or c["high"]),
+            "low": float(getattr(c, "low", None) or c["low"]),
+            "close": float(getattr(c, "close", None) or c["close"]),
+        })
+    df = pd.DataFrame(rows)
+    df["timestamp"] = pd.to_datetime(df["timestamp"], unit="s", errors="coerce")
+    df.set_index("timestamp", inplace=True)
+    df.sort_index(inplace=True)
+    return df
+
 def generate_chart_image(df, adx_df, symbol, payout_str, tf_name, side_label):
     plot_df = df.tail(45).copy()
     plot_adx = adx_df.tail(45).copy()
-
-    if not isinstance(plot_df.index, pd.DatetimeIndex):
-        plot_df.index = pd.to_datetime(plot_df.index, unit="s", errors="coerce")
 
     mc = mpf.make_marketcolors(up='#00c853', down='#ff1744', edge='inherit', wick='inherit')
     style = mpf.make_mpf_style(
@@ -74,99 +102,113 @@ def generate_chart_image(df, adx_df, symbol, payout_str, tf_name, side_label):
         savefig=dict(fname=img_path, dpi=130, bbox_inches='tight')
     )
     return img_path
-
-def notify(subject, text, image_path=None):
-    # 1. إرسال للتلقرام
+def notify(subject, text, image_path=None, send_email=True):
     try:
         if image_path and os.path.exists(image_path):
             with open(image_path, "rb") as photo:
-                r = requests.post(
+                requests.post(
                     TG_BASE + "/sendPhoto",
                     data={"chat_id": CHAT_ID, "caption": text},
                     files={"photo": photo},
                     timeout=15
                 )
         else:
-            r = requests.post(
+            requests.post(
                 TG_BASE + "/sendMessage",
                 data={"chat_id": CHAT_ID, "text": text},
                 timeout=10
             )
-        print("Telegram response:", r.status_code, r.text)
     except Exception as e:
         print("Telegram error:", e)
 
-    # 2. إرسال للإيميل
-    try:
-        msg = EmailMessage()
-        msg.set_content(text)
-        msg["Subject"] = subject
-        msg["From"] = EMAIL_SENDER
-        msg["To"] = EMAIL_RECEIVER
+    if send_email:
+        try:
+            msg = EmailMessage()
+            msg.set_content(text)
+            msg["Subject"] = subject
+            msg["From"] = EMAIL_SENDER
+            msg["To"] = EMAIL_RECEIVER
 
-        if image_path and os.path.exists(image_path):
-            with open(image_path, "rb") as img:
-                msg.add_attachment(img.read(), maintype="image", subtype="png", filename="chart.png")
+            if image_path and os.path.exists(image_path):
+                with open(image_path, "rb") as img:
+                    msg.add_attachment(img.read(), maintype="image", subtype="png", filename="chart.png")
 
-        with smtplib.SMTP_SSL(SMTP_HOST, 465, timeout=15) as s:
-            s.login(EMAIL_SENDER, EMAIL_PASSWORD)
-            s.send_message(msg)
-        print("Email sent!")
-    except Exception as e:
-        print("Email error:", e)
+            with smtplib.SMTP_SSL(SMTP_HOST, 465, timeout=15) as s:
+                s.login(EMAIL_SENDER, EMAIL_PASSWORD)
+                s.send_message(msg)
+        except Exception as e:
+            print("Email error:", e)
 
     if image_path and os.path.exists(image_path):
         os.remove(image_path)
 
-async def get_active_payouts(bot):
-    payouts = {}
-    for attr in ["assets", "_assets", "payouts", "available_assets"]:
-        data = getattr(bot, attr, None)
-        if not data and hasattr(bot, "websocket"):
-            data = getattr(bot.websocket, attr, None)
-        if isinstance(data, dict):
-            for sym, info in data.items():
-                p = getattr(info, "payout", None) if not isinstance(info, dict) else info.get("payout")
-                if p is not None:
-                    payouts[sym] = int(p)
-    return payouts
+async def check_telegram_commands(bot, last_update_id):
+    try:
+        r = requests.get(TG_BASE + "/getUpdates", params={"offset": last_update_id + 1, "timeout": 1}, timeout=5).json()
+        for item in r.get("result", []):
+            last_update_id = item["update_id"]
+            msg = item.get("message", {})
+            if str(msg.get("chat", {}).get("id")) != str(CHAT_ID):
+                continue
+            text = msg.get("text", "").strip()
+            if not text or text.startswith("/start"):
+                continue
+
+            symbol = text.replace("/", "").strip()
+            if not symbol.lower().endswith("_otc"):
+                symbol = symbol.upper() + "_otc"
+
+            requests.post(TG_BASE + "/sendMessage", data={"chat_id": CHAT_ID, "text": f"⏳ جاري سحب الشارت المباشر لـ {symbol} على فريم الساعة..."}, timeout=5)
+            df = await fetch_candles_df(bot, symbol, 3600)
+            if df is not None and len(df) >= 20:
+                adx = ta.adx(df["high"], df["low"], df["close"], length=ADX_LENGTH)
+                val = float(adx[f"ADX_{ADX_LENGTH}"].iloc[-1])
+                saudi_time = datetime.now(SAUDI_TZ).strftime("%I:%M:%S %p")
+                img_file = generate_chart_image(df, adx, symbol, "(LIVE)", "1 ساعة (H1)", f"ADX: {val:.2f}")
+                caption = (
+                    f"📸 لقطة مباشرة من المنصة!\n"
+                    f"الأصل: {symbol}\n"
+                    f"الفريم: 1 ساعة (H1)\n"
+                    f"قيمة ADX(7) الحالية: {val:.2f}\n"
+                    f"السعر الحالي: {df['close'].iloc[-1]}\n"
+                    f"الوقت: {saudi_time} (توقيت السعودية)"
+                )
+                notify("", caption, img_file, send_email=False)
+            else:
+                requests.post(TG_BASE + "/sendMessage", data={"chat_id": CHAT_ID, "text": f"⚠️ لم يرجع الخادم شموعاً لـ {symbol} (تأكد من تحديث SESSION إذا استمرت المشكلة)."}, timeout=5)
+    except Exception:
+        pass
+    return last_update_id
 
 async def run():
     print("🔄 جاري الاتصال بمنصة Pocket Option...")
     bot = AsyncPocketOptionClient(SESSION, is_demo=False, enable_logging=False)
     await asyncio.wait_for(bot.connect(), timeout=20)
+    await asyncio.sleep(3)
     print("✅ تم الاتصال بالمنصة بنجاح!")
 
     start_time = datetime.now(SAUDI_TZ).strftime("%I:%M %p")
     notify(
-        "🟢 بدأت المراقبة (30ث و 1د) - Pocket Option",
-        f"🟢 بدأت المراقبة السريعة الآن!\nالفريمات: نصف دقيقة (S30) ودقيقة (M1)\nالوقت: {start_time} (توقيت السعودية)"
+        "🟢 بدأت المراقبة الشاملة - Pocket Option",
+        f"🟢 بدأت المراقبة على جميع أزواج وشركات OTC ({len(OTC_ASSETS)} أصل)!\nالفريمات: S30 و M1\n💡 أرسل رمز أي سهم (مثل V_otc) للحصول على شارت الساعة المباشر.\nالوقت: {start_time} (توقيت السعودية)"
     )
 
     end_time = time.time() + (55 * 60)
     first_scan_done = False
+    last_update_id = 0
 
     while time.time() < end_time:
         success_count = 0
-        last_error = ""
+        last_error = "الخادم أعاد قائمة شموع فارغة (قد تحتاج لتجديد كود SESSION)"
         highest_adx = (0, "", "")
 
         try:
-            payout_map = await get_active_payouts(bot)
-            for symbol in OTC_ASSETS:
-                if payout_map and symbol in payout_map:
-                    if payout_map[symbol] not in ALLOWED_PAYOUTS:
-                        continue
-                    payout_str = f"(+{payout_map[symbol]}%)"
-                else:
-                    payout_str = "(OTC)"
+            last_update_id = await check_telegram_commands(bot, last_update_id)
 
+            for symbol in OTC_ASSETS:
                 for tf_name, tf_sec in TIMEFRAMES.items():
                     try:
-                        df = await asyncio.wait_for(
-                            bot.get_candles_dataframe(asset=symbol, timeframe=tf_sec),
-                            timeout=5
-                        )
+                        df = await fetch_candles_df(bot, symbol, tf_sec)
                         if df is None or len(df) < 20:
                             continue
 
@@ -189,18 +231,17 @@ async def run():
                             side_en = "STRONG BUY" if is_buy else "STRONG SELL"
                             saudi_time = datetime.now(SAUDI_TZ).strftime("%I:%M:%S %p")
 
-                            img_file = generate_chart_image(df, adx, symbol, payout_str, tf_name, side_en)
+                            img_file = generate_chart_image(df, adx, symbol, "(OTC)", tf_name, side_en)
                             msg_text = (
                                 f"🚨 انطلاقة سريعة ADX فوق {ADX_LEVEL}!\n"
-                                f"الأصل: {symbol} {payout_str}\n"
+                                f"الأصل: {symbol}\n"
                                 f"الفريم: {tf_name}\n"
                                 f"الاتجاه: {side_ar}\n"
                                 f"قيمة ADX: {val:.2f}\n"
                                 f"السعر الحالي: {df['close'].iloc[-1]}\n"
                                 f"الوقت: {saudi_time} (توقيت السعودية)"
                             )
-                            print(f"🚨 تم إرسال تنبيه: {symbol} - {tf_name} - ADX={val:.2f}")
-                            notify(f"🚨 إشارة سريعة {symbol} {payout_str} - {tf_name}", msg_text, img_file)
+                            notify(f"🚨 إشارة سريعة {symbol} - {tf_name}", msg_text, img_file)
                     except Exception as e:
                         last_error = str(e)
                     await asyncio.sleep(0.05)
