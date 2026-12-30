@@ -42,19 +42,30 @@ OTC_ASSETS = [
 ADX_LENGTH = 7
 ADX_LEVEL = 40
 ALERTED = set()
+SUBSCRIBED = set()
 SAUDI_TZ = timezone(timedelta(hours=3))
 
 async def fetch_candles_df(bot, symbol, timeframe_sec):
-    try:
-        candles = await asyncio.wait_for(
-            bot.get_candles(symbol, timeframe_sec, 60),
-            timeout=6
-        )
-    except TypeError:
-        candles = await asyncio.wait_for(
-            bot.get_candles(symbol, timeframe_sec),
-            timeout=6
-        )
+    # تفعيل الاشتراك بالشموع أولاً إذا كانت الدالة مدعومة في المكتبة
+    sub_key = (symbol, timeframe_sec)
+    if sub_key not in SUBSCRIBED:
+        for fn_name in ["subscribe_candles", "start_candles_stream"]:
+            fn = getattr(bot, fn_name, None)
+            if callable(fn):
+                try:
+                    res = fn(symbol, timeframe_sec)
+                    if asyncio.iscoroutine(res):
+                        await asyncio.wait_for(res, timeout=2)
+                    SUBSCRIBED.add(sub_key)
+                    await asyncio.sleep(0.3)
+                    break
+                except Exception:
+                    pass
+
+    candles = await asyncio.wait_for(
+        bot.get_candles(symbol, timeframe_sec),
+        timeout=2.5
+    )
     if not candles or len(candles) < 20:
         return None
     rows = []
@@ -151,69 +162,37 @@ def notify(subject, text, image_path=None, send_email=True):
     if image_path and os.path.exists(image_path):
         os.remove(image_path)
 
-async def check_telegram_commands(bot, last_update_id):
-    try:
-        r = requests.get(TG_BASE + "/getUpdates", params={"offset": last_update_id + 1, "timeout": 1}, timeout=5).json()
-        for item in r.get("result", []):
-            last_update_id = item["update_id"]
-            msg = item.get("message", {})
-            if str(msg.get("chat", {}).get("id")) != str(CHAT_ID):
-                continue
-            text = msg.get("text", "").strip()
-            if not text or text.startswith("/start"):
-                continue
-
-            symbol = text.replace("/", "").strip()
-            if not symbol.lower().endswith("_otc"):
-                symbol = symbol.upper() + "_otc"
-
-            requests.post(TG_BASE + "/sendMessage", data={"chat_id": CHAT_ID, "text": f"⏳ جاري سحب الشارت المباشر لـ {symbol} على فريم الساعة..."}, timeout=5)
-            df = await fetch_candles_df(bot, symbol, 3600)
-            if df is not None and len(df) >= 20:
-                adx = ta.adx(df["high"], df["low"], df["close"], length=ADX_LENGTH)
-                val = float(adx[f"ADX_{ADX_LENGTH}"].iloc[-1])
-                saudi_time = datetime.now(SAUDI_TZ).strftime("%I:%M:%S %p")
-                img_file = generate_chart_image(df, adx, symbol, "(LIVE)", "1 ساعة (H1)", f"ADX: {val:.2f}")
-                caption = (
-                    f"📸 لقطة مباشرة من المنصة!\n"
-                    f"الأصل: {symbol}\n"
-                    f"الفريم: 1 ساعة (H1)\n"
-                    f"قيمة ADX(7) الحالية: {val:.2f}\n"
-                    f"السعر الحالي: {df['close'].iloc[-1]}\n"
-                    f"الوقت: {saudi_time} (توقيت السعودية)"
-                )
-                notify("", caption, img_file, send_email=False)
-            else:
-                requests.post(TG_BASE + "/sendMessage", data={"chat_id": CHAT_ID, "text": f"⚠️ لم يرجع الخادم شموعاً لـ {symbol}"}, timeout=5)
-    except Exception:
-        pass
-    return last_update_id
-
 async def run():
     print("🔄 جاري الاتصال بمنصة Pocket Option...")
     bot = AsyncPocketOptionClient(SESSION, is_demo=False, enable_logging=False)
     await asyncio.wait_for(bot.connect(), timeout=20)
-    await asyncio.sleep(3)
+    await asyncio.sleep(2)
     print("✅ تم الاتصال بالمنصة بنجاح!")
 
-    start_time = datetime.now(SAUDI_TZ).strftime("%I:%M %p")
+    # اختبار فوري على EURUSD_otc للتحقق من قراءة البيانات خلال 3 ثوانٍ
+    test_err = "نجح السحب"
+    test_count = 0
+    try:
+        test_df = await fetch_candles_df(bot, "EURUSD_otc", 60)
+        if test_df is not None:
+            test_count = len(test_df)
+        else:
+            test_err = "الخادم أعاد قائمة شموع فارغة (تحقق من كود SESSION)"
+    except Exception as e:
+        test_err = f"{type(e).__name__}: {e}"
+
+    start_time = datetime.now(SAUDI_TZ).strftime("%I:%M:%S %p")
     notify(
         "🟢 بدأت المراقبة الشاملة - Pocket Option",
-        f"🟢 بدأت المراقبة على جميع أزواج وشركات OTC ({len(OTC_ASSETS)} أصل)!\nالفريمات: S30 و M1\n💡 أرسل رمز أي سهم (مثل V_otc) للحصول على شارت الساعة المباشر.\nالوقت: {start_time} (توقيت السعودية)"
+        f"🟢 بدأت المراقبة على {len(OTC_ASSETS)} أصل OTC (فريم S30 و M1)!\n"
+        f"🔍 فحص الاتصال الفوري (EURUSD_otc): {test_count} شمعة ({test_err})\n"
+        f"الوقت: {start_time} (توقيت السعودية)"
     )
 
     end_time = time.time() + (55 * 60)
-    first_scan_done = False
-    last_update_id = 0
 
     while time.time() < end_time:
-        success_count = 0
-        last_error = "الخادم أعاد قائمة شموع فارغة"
-        highest_adx = (0, "", "")
-
         try:
-            last_update_id = await check_telegram_commands(bot, last_update_id)
-
             for symbol in OTC_ASSETS:
                 for tf_name, tf_sec in TIMEFRAMES.items():
                     try:
@@ -221,16 +200,12 @@ async def run():
                         if df is None or len(df) < 20:
                             continue
 
-                        success_count += 1
                         adx = ta.adx(df["high"], df["low"], df["close"], length=ADX_LENGTH)
                         val = float(adx[f"ADX_{ADX_LENGTH}"].iloc[-1])
                         prev1 = float(adx[f"ADX_{ADX_LENGTH}"].iloc[-2])
                         prev2 = float(adx[f"ADX_{ADX_LENGTH}"].iloc[-3])
                         plus_di = float(adx[f"DMP_{ADX_LENGTH}"].iloc[-1])
                         minus_di = float(adx[f"DMN_{ADX_LENGTH}"].iloc[-1])
-
-                        if val > highest_adx[0]:
-                            highest_adx = (val, symbol, tf_name)
 
                         key = (symbol, tf_sec, str(df.index[-1]))
                         if val >= ADX_LEVEL and (prev1 < ADX_LEVEL or prev2 < ADX_LEVEL) and key not in ALERTED:
@@ -250,23 +225,11 @@ async def run():
                                 f"السعر الحالي: {df['close'].iloc[-1]}\n"
                                 f"الوقت: {saudi_time} (توقيت السعودية)"
                             )
+                            print(f"🚨 تنبيه: {symbol} | {tf_name} | ADX={val:.2f}")
                             notify(f"🚨 إشارة سريعة {symbol} - {tf_name}", msg_text, img_file)
-                    except Exception as e:
-                        last_error = str(e)
-                    await asyncio.sleep(0.05)
-
-            if not first_scan_done:
-                first_scan_done = True
-                diag_msg = (
-                    f"📊 تقرير الفحص الأول (30ث و 1د):\n"
-                    f"عدد الشارتات المقروءة: {success_count}\n"
-                    f"أعلى ADX حالياً: {highest_adx[0]:.2f} على {highest_adx[1]} ({highest_adx[2]})\n"
-                )
-                if success_count == 0:
-                    diag_msg += f"⚠️ السبب: {last_error}"
-                print(diag_msg)
-                notify("📊 تقرير الفحص الأول - Pocket Option", diag_msg)
-
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.02)
             await asyncio.sleep(0.5)
         except Exception as e:
             print("Reconnecting:", e)
