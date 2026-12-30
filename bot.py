@@ -1,4 +1,5 @@
 import os
+import json
 import asyncio
 import smtplib
 from email.mime.text import MIMEText
@@ -14,15 +15,31 @@ EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD")
 EMAIL_RECEIVER = os.getenv("EMAIL_RECEIVER")
 PO_SESSION = os.getenv("PO_SESSION")
 
-# الفريمات المطلوبة بالثواني (3 دقائق، 5 دقائق، 10 دقائق)
 TIMEFRAMES = {
     "3 دقائق": 180,
     "5 دقائق": 300,
     "10 دقائق": 600
 }
 
-# نسب الربح المطلوبة للفلترة (91% و 92% فقط)
 TARGET_PAYOUTS = [91, 92]
+
+def format_ssid(raw_session):
+    """تحويل صيغة المتصفح تلقائياً إلى الصيغة التي تطلبها مكتبة pocketoptionapi_async"""
+    if not raw_session:
+        return None
+    raw_session = raw_session.strip()
+    try:
+        if raw_session.startswith('42["auth",'):
+            json_str = raw_session[len('42["auth",'):-1]
+            data = json.loads(json_str)
+            token = data.get("session") or data.get("sessionToken")
+            uid = data.get("uid", 0)
+            if token:
+                formatted = {"session": token, "isDemo": 1, "uid": uid, "platform": 1}
+                return f'42["auth",{json.dumps(formatted, separators=(",", ":"))}]'
+    except Exception:
+        pass
+    return raw_session
 
 def send_telegram(message):
     if not TELEGRAM_TOKEN or not CHAT_ID:
@@ -85,11 +102,8 @@ def calculate_adx(candles, period=7):
     
     direction = "صعود (شراء) 🟢" if plus_di.iloc[-1] > minus_di.iloc[-1] else "هبوط (بيع) 🔴"
     return adx.iloc[-2], adx.iloc[-1], direction
-
 async def get_filtered_otc_assets(client):
-    """جلب جميع أزواج وشركات OTC المفتوحة وفلترتها لنسبة ربح 91% و 92% فقط"""
     filtered = {}
-    
     raw_assets = getattr(client, "assets", None) or getattr(client, "available_assets", None)
     if callable(raw_assets):
         try:
@@ -121,7 +135,6 @@ async def get_filtered_otc_assets(client):
 
     if not filtered:
         all_otc_fallback = [
-            # أزواج العملات OTC
             "EURUSD_otc", "GBPUSD_otc", "USDJPY_otc", "AUDCAD_otc", "EURRUB_otc",
             "USDCHF_otc", "USDCAD_otc", "NZDUSD_otc", "EURJPY_otc", "GBPJPY_otc",
             "AUDUSD_otc", "EURGBP_otc", "AUDJPY_otc", "CADJPY_otc", "CHFJPY_otc",
@@ -135,7 +148,6 @@ async def get_filtered_otc_assets(client):
             "MADUSD_otc", "QARCNY_otc", "OMRCNY_otc", "JODCNY_otc", "BHD_CNY_otc",
             "SARCNY_otc", "AEDCNY_otc", "KWD_CNY_otc", "LBPUSD_otc", "YERUSD_otc",
             "SYPUSD_otc", "IQDUSD_otc", "IRRUSD_otc",
-            # شركات الأسهم OTC
             "AAPL_otc", "MSFT_otc", "TSLA_otc", "AMZN_otc", "META_otc", "NFLX_otc",
             "NVDA_otc", "GOOGL_otc", "INTC_otc", "AMD_otc", "BA_otc", "DIS_otc",
             "JNJ_otc", "PFE_otc", "MRNA_otc", "V_otc", "MA_otc", "JPM_otc",
@@ -172,12 +184,13 @@ async def run_scanner():
     send_telegram(start_msg)
     send_email("Pocket Option Bot - بدأ المراقبة (91%-92%)", start_msg.replace("*", ""))
 
-    if not PO_SESSION:
+    ssid_formatted = format_ssid(PO_SESSION)
+    if not ssid_formatted:
         print("❌ خطأ: كود الجلسة PO_SESSION غير موجود في Secrets")
         return
 
     try:
-        client = AsyncPocketOptionClient(ssid=PO_SESSION.strip(), is_demo=True)
+        client = AsyncPocketOptionClient(ssid=ssid_formatted, is_demo=True)
         await client.connect()
         await asyncio.sleep(3)
 
