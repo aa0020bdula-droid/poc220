@@ -9,13 +9,15 @@ import pandas as pd
 import numpy as np
 import websockets
 
-# جلب الإعدادات من GitHub Secrets
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
-CHAT_ID = os.getenv("CHAT_ID")
+# الإعدادات (تُجلب من Secrets أو تستخدم القيم الافتراضية المدمجة)
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN") or "8835837920:AAG6ZdjZsu5PQK5TXlogXr-mZEW5n6wFySE"
+CHAT_ID = os.getenv("CHAT_ID") or "620712460"
 EMAIL_SENDER = os.getenv("EMAIL_SENDER")
 EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD")
 EMAIL_RECEIVER = os.getenv("EMAIL_RECEIVER")
-PO_SESSION = os.getenv("PO_SESSION") # كود الجلسة الكامل 42["auth",...]
+
+# كود الجلسة المحدث من صورتك (ويُفضل تحديثه من Secrets مستقبلاً)
+PO_SESSION = os.getenv("PO_SESSION") or '42["auth",{"sessionToken":"6688ca4b89efbaa8ea7ceaff184e742b","uid":147490366,"lang":"en","currentUrl":"cabinet","isChart":1}]'
 
 # الفريمات المطلوبة بالثواني (3 دقائق، 5 دقائق، 10 دقائق)
 TIMEFRAMES = {
@@ -24,7 +26,6 @@ TIMEFRAMES = {
     "10 دقائق": 600
 }
 
-# ترويسات المتصفح لضمان قبول الاتصال
 HEADERS = {
     "Origin": "https://pocketoption.com",
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -57,8 +58,9 @@ def send_email(subject, body):
 
 def calculate_adx(candles, period=7):
     df = pd.DataFrame(candles)
-    # ترتيب الأعمدة حسب صيغة شموع المنصة
-    df.columns = ['time', 'open', 'close', 'high', 'low'] if len(df.columns) == 5 else df.columns
+    if len(df.columns) >= 5:
+        df = df.iloc[:, :5]
+        df.columns = ['time', 'open', 'close', 'high', 'low']
     
     high = df['high'].astype(float)
     low = df['low'].astype(float)
@@ -86,53 +88,52 @@ def calculate_adx(candles, period=7):
     return adx.iloc[-2], adx.iloc[-1], direction
 
 async def run_scanner():
-    # 1. إرسال إشعار بدء المراقبة فور التشغيل
+    # 1. إرسال رسالة تأكيد بدء المراقبة فور التشغيل
     start_msg = (
         "✅ **بدأ البوت في مراقبة السوق الآن**\n"
         "📊 **المؤشر:** ADX 7 (اختراق مستوى 40)\n"
         "⏱ **الفريمات:** 3، 5، 10 دقائق\n"
         "🔍 **الأصول:** جميع أزواج وشركات OTC"
     )
+    print("جاري إرسال إشعار بدء المراقبة...")
     send_telegram(start_msg)
     send_email("Pocket Option Bot - بدأ المراقبة", start_msg.replace("*", ""))
 
-    if not PO_SESSION:
-        print("خطأ: كود الجلسة PO_SESSION غير موجود في Secrets")
-        return
-
     try:
         async with websockets.connect(WS_URL, extra_headers=HEADERS) as ws:
-            # مصافحة الاتصال (Socket.IO Handshake)
+            # مصافحة الاتصال
             await ws.recv()
             await ws.send("40")
             await ws.recv()
             
-            # إرسال كود الجلسة للمصادقة
-            auth_payload = PO_SESSION if PO_SESSION.startswith('42["auth"') else f'42["auth",{{"session":"{PO_SESSION}","isDemo":1,"uid":0,"platform":1}}]'
+            # إرسال كود الجلسة الكامل
+            auth_payload = PO_SESSION if PO_SESSION.startswith('42["auth"') else f'42["auth",{{"sessionToken":"{PO_SESSION}","uid":147490366,"lang":"en","currentUrl":"cabinet","isChart":1}}]'
             await ws.send(auth_payload)
             
-            # استقبال قائمة الأصول المتاحة في المنصة
+            # انتظار تأكيد الدخول وجلب قائمة أزواج وشركات OTC المفتوحة
             assets_otc = []
             start_wait = time.time()
             while time.time() - start_wait < 8:
                 try:
                     msg = await asyncio.wait_for(ws.recv(), timeout=2)
+                    if "auth/success" in msg:
+                        print("تم تسجيل الدخول في Pocket Option بنجاح!")
                     if "updateAssets" in msg:
                         data = json.loads(msg[2:])[1]
-                        # استخراج جميع أزواج وشركات OTC المفتوحة فقط
                         assets_otc = [item[1] for item in data if "_otc" in str(item[1]).lower() and item[14] == 1]
                         break
                 except asyncio.TimeoutError:
                     continue
 
             if not assets_otc:
-                # قائمة احتياطية لأشهر أزواج وشركات OTC في حال تأخر رد السيرفر
+                # قائمة احتياطية لأهم أزواج وشركات OTC
                 assets_otc = [
                     "EURUSD_otc", "GBPUSD_otc", "USDJPY_otc", "AUDCAD_otc", "EURRUB_otc",
-                    "AAPL_otc", "MSFT_otc", "TSLA_otc", "AMZN_otc", "META_otc", "NFLX_otc"
+                    "USDCHF_otc", "USDCAD_otc", "NZDUSD_otc", "EURJPY_otc", "GBPJPY_otc",
+                    "AAPL_otc", "MSFT_otc", "TSLA_otc", "AMZN_otc", "META_otc", "NFLX_otc", "NVDA_otc"
                 ]
 
-            print(f"تم العثور على {len(assets_otc)} أصل OTC نشط. جاري الفحص...")
+            print(f"تم العثور على {len(assets_otc)} أصل OTC نشط. جاري فحص الشموع...")
 
             # فحص كل أصل على الفريمات الثلاثة
             for asset in assets_otc:
@@ -141,7 +142,6 @@ async def run_scanner():
                     history_req = f'42["loadHistoryPeriod",{{"asset":"{asset}","index":{req_id},"time":{int(time.time())},"offset":{tf_sec * 40},"period":{tf_sec}}}]'
                     await ws.send(history_req)
                     
-                    # انتظار بيانات الشموع
                     wait_candle = time.time()
                     while time.time() - wait_candle < 3:
                         try:
@@ -152,7 +152,7 @@ async def run_scanner():
                                 if len(candles) >= 15:
                                     prev_adx, curr_adx, direction = calculate_adx(candles, period=7)
                                     
-                                    # شرط الاختراق الصاعد لمستوى 40
+                                    # التحقق من اختراق مستوى 40 صعوداً
                                     if prev_adx <= 40 and curr_adx > 40:
                                         alert_msg = (
                                             f"🚨 **تنبيه اختراق ADX 7** 🚨\n\n"
@@ -169,10 +169,10 @@ async def run_scanner():
                                 break
                         except asyncio.TimeoutError:
                             break
-                    await asyncio.sleep(0.2) # فاصل بسيط لتجنب حظر الطلبات
+                    await asyncio.sleep(0.15)
 
     except Exception as e:
-        err_msg = f"⚠️ تعذر الاتصال بمنصة Pocket Option (تأكد من صلاحية كود الجلسة): {e}"
+        err_msg = f"⚠️ خطأ في الاتصال بمنصة Pocket Option: {e}"
         print(err_msg)
         send_telegram(err_msg)
 
